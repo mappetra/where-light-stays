@@ -510,6 +510,16 @@
 #loop-btn:hover {
     color: #8da9c4;
 }
+#map,
+.leaflet-container {
+    background-color: #07090d;
+}
+
+.leaflet-tile {
+    filter: brightness(78%) contrast(105%) saturate(35%);
+}
+
+
     </style>
 </head>
 <body>
@@ -563,7 +573,14 @@
         <input type="text" id="modal-muzika" placeholder=" Link" style="width:100%; padding:10px; background:#222; border:1px solid #444; color:white; box-sizing:border-box; border-radius:4px;">
         
         <input type="text" id="modal-adresa" placeholder=" Enter address" style="width:100%; padding:10px; background:#222; border:1px solid #444; color:white; box-sizing:border-box; border-radius:4px;">
-        
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+            <span style="font-size:12px; color:#aaa;">Light tint:</span>
+            <div style="display:flex; gap:8px;">
+                <button type="button" class="nijansa-btn" data-boja="#f8f9fa" onclick="izaberiNijansu(this, '#f8f9fa')" title="Soft white" style="width:20px; height:20px; border-radius:50%; border:2px solid #fff; background:#f8f9fa; cursor:pointer;"></button>
+                <button type="button" class="nijansa-btn" data-boja="#f5c97b" onclick="izaberiNijansu(this, '#f5c97b')" title="Warm gold" style="width:20px; height:20px; border-radius:50%; border:2px solid transparent; background:#f5c97b; cursor:pointer;"></button>
+                <button type="button" class="nijansa-btn" data-boja="#8ecae6" onclick="izaberiNijansu(this, '#8ecae6')" title="Cool blue" style="width:20px; height:20px; border-radius:50%; border:2px solid transparent; background:#8ecae6; cursor:pointer;"></button>
+            </div>
+        </div>
         <button onclick="snimiMarkerSaAdrese()" style="width:100%; padding:12px; cursor:pointer; background:white; color:black; border:none; border-radius:4px; font-weight:bold;">Save</button>
         
         <button onclick="document.getElementById('add-light-modal').classList.add('hidden')" style="width:100%; padding:8px; background:none; border:none; color:#888; cursor:pointer; font-size:12px;">Cancel</button>
@@ -637,19 +654,37 @@
     map.getContainer().style.cursor = 'crosshair'; // Promeni kursor da zna da je u "modu"
     alert("Klikni na mapu gde želiš da postaviš svetlost.");
 }
+    let izabranaBoja = "#f8f9fa";
+
+function izaberiNijansu(dugme, boja) {
+    izabranaBoja = boja;
+    document.querySelectorAll('.nijansa-btn').forEach(btn => {
+        btn.style.borderColor = "transparent";
+    });
+    dugme.style.borderColor = "#ffffff";
+}
+
     firebase.initializeApp(firebaseConfig);
     const auth = firebase.auth();
     const db = firebase.firestore();
 
+    const graniceSveta = L.latLngBounds(
+        L.latLng(-85, -180), // jugozapad
+        L.latLng(85, 180)    // severoistok
+    );
+
     const map = L.map('map', { 
-    attributionControl: true, 
-    zoomControl: false 
+    attributionControl: true,
+        zoomControl: false,
+        minZoom: 2,              // sprečava preveliko odzumiranje
+        maxBounds: graniceSveta, // zaključava granice mape
+        maxBoundsViscosity: 1.0
 }).setView([44.78, 20.44], 13);
 
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-    subdomains: 'abcd',
-    maxZoom: 20
+L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}.png?key=cb1_5q5u_1_79e915e99560439e6b5bf94c', {
+    attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+    maxZoom: 20,
+    noWrap: true
 }).addTo(map);
 
     const zvukKlika = new Audio('marker-klik1.mp3');
@@ -772,47 +807,92 @@ L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
 }
 
 function getOpacity(timestamp) {
-    // Simuliramo da je marker star 10 dana (10 * 24 * 60 * 60 * 1000 milisekundi)
-    const desetDana = 864000000; 
-    const fakeAge = desetDana; 
-    
-    // Formula sa kojom smo radili (2 nedelje period bledenja)
+    if (!timestamp) return 1;
+
+    const sad = Date.now();
+    const starost = Math.max(0, sad - timestamp); // koliko je prošlo od kreiranja ili poslednje posete
     const dveNedelje = 14 * 24 * 60 * 60 * 1000;
-    let opacity = 1 - (fakeAge / dveNedelje); 
-    
-    // Ograničenja
+
+    const opacity = 1 - (starost / dveNedelje);
     return Math.max(0.2, Math.min(1, opacity));
 }
-    function ucitajSveMarkere() {
+
+function dobijStatusSjaja(opacity) {
+    if (opacity >= 0.75) {
+        return { naziv: "Bright", boja: "#e2e8f0" };
+    } else if (opacity >= 0.45) {
+        return { naziv: "Soft", boja: "#94a3b8" };
+    } else if (opacity >= 0.25) {
+        return { naziv: "Fading", boja: "#64748b" };
+    } else {
+        return { naziv: "Nearly gone", boja: "#475569" };
+    }
+}
+   function ucitajSveMarkere() {
     db.collection("markeri").onSnapshot(snapshot => {
         snapshot.docChanges().forEach(change => {
-            if (change.type === "added" || change.type === "modified") {
-                const podaci = change.doc.data();
-                const docId = change.doc.id;
+            const podaci = change.doc.data();
+            const docId = change.doc.id;
+            const timestamp = podaci.timestamp || Date.now();
+            const trenutniOpacity = getOpacity(timestamp);
+
+            if (change.type === "modified" && window.sviMarkeriObjekat && window.sviMarkeriObjekat[docId]) {
+                 const markerObj = window.sviMarkeriObjekat[docId];
+                 markerObj.setOpacity(trenutniOpacity);
+
+                 const el = markerObj.getElement();
+                 const krug = el ? el.querySelector('span') : null;
+                 if (krug) {
+                             krug.style.opacity = trenutniOpacity;
+                             krug.style.filter = trenutniOpacity >= 0.95 ? "brightness(1.25)" : "brightness(1)";
+                        }
+                return;
+        }
+            if (change.type === "added") {
                 console.log("Timestamp markera:", podaci.timestamp);
-                const timestamp = podaci.timestamp || Date.now();
-                
-                // Koristi funkciju getOpacity koju smo napravile ranije
-                const trenutniOpacity = getOpacity(timestamp);
                 console.log("Marker:", podaci.text, "Age (hours):", (Date.now() - podaci.timestamp) / 3600000, "Opacity:", trenutniOpacity);
-                const ikona = L.divIcon({ 
-                    className: 'svetionik-marker', 
-                    iconSize: [12, 12], 
-                    iconAnchor: [6, 6] 
+
+                const bojaSvetla = podaci.boja || "#f8f9fa";
+
+                const ikona = L.divIcon({
+                    className: 'svetionik-marker',
+                    html: `<span style="
+                        display:block;
+                        width:12px;
+                        height:12px;
+                        border-radius:50%;
+                        background:${bojaSvetla};
+                        box-shadow: 0 0 12px ${bojaSvetla}, 0 0 24px ${bojaSvetla};
+                    "></span>`,
+                    iconSize: [12, 12],
+                    iconAnchor: [6, 6]
                 });
-                
+
                 const m = L.marker([podaci.lat, podaci.lng], { icon: ikona, opacity: trenutniOpacity }).addTo(map);
-                
-                // Koristimo window objekat da izbegnemo grešku pri inicijalizaciji
                 window.sviMarkeriObjekat[docId] = m;
 
                 m.on('click', () => {
                     m.setOpacity(1);
-                    
-                    // 2. Ažuriranje u bazi da se ne bi odmah vratio u staro stanje
+
+                    // Vizuelni bljesak na kružiću da se jasno vidi da je svetlo oživelo
+                    const el = m.getElement();
+                    const krug = el ? el.querySelector('span') : null;
+                    if (krug) {
+                        krug.style.opacity = 1;
+                        krug.style.transition = "transform 0.35s ease, filter 0.35s ease";
+                        krug.style.transform = "scale(1.35)";
+                        krug.style.filter = "brightness(1.4)";
+                        setTimeout(() => {
+                            krug.style.transform = "scale(1)";
+                            krug.style.filter = "brightness(1)";
+                        }, 400);
+                    }
+
+                    // Ažuriranje vremena u bazi da marker ostane sjajan
                     db.collection("markeri").doc(docId).update({
                         timestamp: Date.now()
-                    });
+                    }).catch(err => console.error("Greška pri update timestamp-a:", err));
+
                     const nemaMuzike = !podaci.muzika || podaci.muzika.trim() === "";
                     if (nemaMuzike) {
                         if (typeof zvukKlika !== 'undefined') {
@@ -822,46 +902,97 @@ function getOpacity(timestamp) {
                     }
                 });
 
-                // 1. PRVO pripremamo datum
-               let datumPoruke = "";
-    if (podaci.vreme && podaci.vreme.toDate) {
-    datumPoruke = podaci.vreme.toDate().toLocaleDateString();
-    } else if (podaci.timestamp) {
-    datumPoruke = new Date(podaci.timestamp).toLocaleDateString();
-    } else {
-    datumPoruke = new Date().toLocaleDateString();
-    }
+                let datumPoruke = "";
+                if (podaci.vreme && podaci.vreme.toDate) {
+                    datumPoruke = podaci.vreme.toDate().toLocaleDateString();
+                } else if (podaci.timestamp) {
+                    datumPoruke = new Date(podaci.timestamp).toLocaleDateString();
+                } else {
+                    datumPoruke = new Date().toLocaleDateString();
+                }
 
-        let tekstPopupa = `<span class="objavljena-poruka">${podaci.text}</span>
+                let tekstPopupa = `<span class="objavljena-poruka">${podaci.text}</span>
                    <div style="font-size: 10px; color: #666; margin-top: 8px; font-style: italic;">
                    ${datumPoruke}</div>`;
-                
-                // 3. Dodajemo audio ako postoji
-                if (podaci.muzika && podaci.muzika.trim() !== "") {
-                    const audioId = "audio-" + docId;
+
+                const audioId = "audio-" + docId;
+                const imaMuziku = podaci.muzika && podaci.muzika.trim() !== "";
+
+                if (imaMuziku) {
                     tekstPopupa += `<audio id="${audioId}" src="${podaci.muzika}"></audio>`;
-                    
-                    m.on('popupopen', () => {
+                }
+
+                m.on('popupopen', () => {
+                    prikaziSazvezdje(m, bojaSvetla);
+
+                    if (imaMuziku) {
                         const audio = document.getElementById(audioId);
                         if (audio) {
                             audio.play().catch(e => console.log("Autoplay blocked"));
                         }
-                    });
+                    }
+                });
 
-                    m.on('popupclose', () => {
+                m.on('popupclose', () => {
+                    ocistiSazvezdje();
+
+                    if (imaMuziku) {
                         const audio = document.getElementById(audioId);
                         if (audio) {
                             audio.pause();
                             audio.currentTime = 0;
                         }
-                    });
-                }
+                    }
+                });
 
                 m.bindPopup(tekstPopupa);
             }
         });
     });
 }
+
+window.aktivneLinijeSazvezdja = [];
+
+function ocistiSazvezdje() {
+    window.aktivneLinijeSazvezdja.forEach(linija => {
+        map.removeLayer(linija);
+    });
+    window.aktivneLinijeSazvezdja = [];
+}
+
+function prikaziSazvezdje(glavniMarker, bojaLinije, maksUdaljenostMetri = 500000, maxVeza = 3) {
+    ocistiSazvezdje();
+    if (!glavniMarker || !window.sviMarkeriObjekat) return;
+
+    const tackaA = glavniMarker.getLatLng();
+    const kandidati = [];
+
+    Object.values(window.sviMarkeriObjekat).forEach(drugiMarker => {
+        if (!drugiMarker || drugiMarker === glavniMarker) return;
+        const tackaB = drugiMarker.getLatLng();
+        const udaljenost = map.distance(tackaA, tackaB);
+
+        if (udaljenost <= maksUdaljenostMetri) {
+            kandidati.push({ marker: drugiMarker, tackaB, udaljenost });
+        }
+    });
+
+    // Sortiraj po udaljenosti i uzmi najbliže (npr. do 3)
+    kandidati.sort((a, b) => a.udaljenost - b.udaljenost);
+    const najblizi = kandidati.slice(0, maxVeza);
+
+    najblizi.forEach(stavka => {
+        const linija = L.polyline([tackaA, stavka.tackaB], {
+            color: bojaLinije || "#f8f9fa",
+            weight: 1.2,
+            opacity: 0.45,
+            dashArray: "4, 6"
+        }).addTo(map);
+
+        window.aktivneLinijeSazvezdja.push(linija);
+    });
+}
+
 function toggleMenu() {
     const menu = document.getElementById('dropdown-menu');
     const hamburger = document.getElementById('hamburger-btn');
@@ -929,20 +1060,50 @@ map.on('click', function() {
                 const m = doc.data();
                 const docId = doc.id;
                 const stavka = document.createElement('div');
-                
+
                 const isecenTekst = m.text.substring(0, 22) + (m.text.length > 22 ? "..." : "");
+                const ikonicaTipa = m.muzika && m.muzika.trim() !== "" ? "🎵" : " ";
+
+                let datumTekst = "";
+                if (m.vreme && m.vreme.toDate) {
+                    datumTekst = m.vreme.toDate().toLocaleDateString();
+                } else if (m.timestamp) {
+                    datumTekst = new Date(m.timestamp).toLocaleDateString();
+                }
+
+                const op = typeof getOpacity === "function" ? getOpacity(m.timestamp || Date.now()) : 1;
+                const status = dobijStatusSjaja(op);
+                const nijansaMarkera = m.boja || "#f8f9fa";
 
                 stavka.className = 'marker-stavka';
-                stavka.innerHTML = `
-                    <div style="display: flex; justify-content: space-between; align-items: center;">
-                        <span>${m.muzika && m.muzika.trim() !== "" ? "🎵" : "✉️"} ${isecenTekst}</span>
+                stavka.style.cssText = `
+                    padding: 10px 12px;
+                    border-bottom: 1px solid rgba(255,255,255,0.06);
+                    cursor: pointer;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 4px;
                 `;
+
+                stavka.innerHTML = `
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                        <span style="color:#f1f5f9; font-size:13px; display:flex; align-items:center; gap:6px;">
+                            <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:${nijansaMarkera}; box-shadow:0 0 8px ${nijansaMarkera};"></span>
+                            <span>${ikonicaTipa} ${isecenTekst}</span>
+                        </span>
+                    </div>
+                    <div style="display:flex; justify-content:space-between; align-items:center; font-size:11px; color:#888; font-style:italic;">
+                        <span>${datumTekst}</span>
+                        <span style="color:${status.boja};">${status.naziv}</span>
+                    </div>
+                `;
+
                 stavka.onclick = () => {
-                    toggleMenu(); 
-                    
+                    toggleMenu();
+
                     map.flyTo([m.lat, m.lng], 15, {
-                        speed: 0.25, 
-                        curve: 1.4,  
+                        speed: 0.25,
+                        curve: 1.4,
                         animate: true
                     });
 
@@ -952,6 +1113,7 @@ map.on('click', function() {
                         }
                     });
                 };
+
                 listaDiv.appendChild(stavka);
             });
 
@@ -1023,6 +1185,7 @@ async function snimiMarkerSaAdrese() {
             await db.collection("markeri").add({
                 text: poruka,
                 muzika: muzika,
+                boja: izabranaBoja,
                 lat: lat,
                 lng: lng,
                 korisnik: auth.currentUser.displayName || auth.currentUser.email,
